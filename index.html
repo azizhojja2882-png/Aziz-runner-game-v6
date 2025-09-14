@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>3-Lane Runner</title>
+<style>
+  body,html{margin:0;padding:0;overflow:hidden;height:100%;background:#030617;font-family:sans-serif;}
+  #gameCanvas{width:100vw;height:100vh;display:block;}
+  #scoreBox{position:absolute;top:15px;left:15px;background:rgba(255,255,255,0.08);padding:8px 14px;border-radius:12px;box-shadow:0 4px 12px rgba(0,0,0,0.4);color:#fff;font-size:18px;font-weight:bold;display:flex;align-items:center;gap:8px;z-index:5;}
+  #scoreBox span{font-size:20px;}
+  #touchControls{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);display:flex;gap:40px;z-index:10;}
+  .touch-btn{width:80px;height:80px;border-radius:50%;background:rgba(255,255,255,0.15);display:flex;align-items:center;justify-content:center;font-size:32px;color:white;user-select:none;}
+  @media(min-width:700px){#touchControls{display:none;}}
+  #menu{position:absolute;inset:0;background:rgba(0,0,0,0.75);display:flex;align-items:center;justify-content:center;flex-direction:column;z-index:20;color:white;padding:24px;gap:12px;}
+  .btn{padding:12px 20px;margin:10px;background:#4facfe;border:none;border-radius:8px;cursor:pointer;font-weight:bold;}
+  .tab{display:none;flex-direction:column;align-items:center;gap:12px;max-width:420px;width:100%;}
+  .active{display:flex;}
+  .shop-item{padding:10px 15px;border-radius:8px;background:rgba(255,255,255,0.06);cursor:pointer;display:flex;justify-content:space-between;align-items:center;width:100%;}
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<div id="scoreBox"><span>💰</span><div id="score">0</div></div>
+
+<div id="menu">
+  <h1>3-Lane Runner</h1>
+  <div style="display:flex;gap:8px;">
+    <button class="btn" id="tabGame">Играть</button>
+    <button class="btn" id="tabSettings">⚙ Настройки</button>
+    <button class="btn" id="tabShop">🛒 Магазин</button>
+  </div>
+
+  <div id="gameTab" class="tab active">
+    <p>Выберите устройство:</p>
+    <button class="btn" id="pcBtn">💻 Компьютер</button>
+    <button class="btn" id="phoneBtn">📱 Телефон</button>
+    <button class="btn" id="startBtn" style="display:none;">▶ Начать игру</button>
+  </div>
+
+  <div id="settingsTab" class="tab">
+    <label><input type="checkbox" id="cameraFollow" checked> Камера следует</label>
+    <label><input type="checkbox" id="glowToggle" checked> Свечение</label>
+  </div>
+
+  <div id="shopTab" class="tab">
+    <h3>Купите цвет персонажа</h3>
+    <div class="shop-item" data-color="#4aa3ff" data-cost="0">Синий – Бесплатно</div>
+    <div class="shop-item" data-color="#ff5555" data-cost="5">Красный – 5 монет</div>
+    <div class="shop-item" data-color="#55ff55" data-cost="5">Зелёный – 5 монет</div>
+    <div class="shop-item" data-color="#ffd166" data-cost="10">Жёлтый – 10 монет</div>
+    <div class="shop-item" data-color="#ff66ff" data-cost="15">Розовый – 15 монет</div>
+  </div>
+</div>
+
+<div id="touchControls" style="display:none;">
+  <div class="touch-btn" id="touchLeft">◀</div>
+  <div class="touch-btn" id="touchRight">▶</div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.150.1/build/three.min.js"></script>
+<script>
+const canvas=document.getElementById('gameCanvas');
+const renderer=new THREE.WebGLRenderer({canvas,antialias:true,alpha:true});
+renderer.setSize(window.innerWidth,window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));
+const scene=new THREE.Scene();
+scene.fog=new THREE.FogExp2(0x050b16,0.03);
+const camera=new THREE.PerspectiveCamera(60,window.innerWidth/window.innerHeight,0.1,1000);
+camera.position.set(0,6.5,14);
+const ambient=new THREE.AmbientLight(0xffffff,0.6);scene.add(ambient);
+const dir=new THREE.DirectionalLight(0xffffff,0.9);dir.position.set(5,10,7);scene.add(dir);
+
+// Дорожка (единая)
+const road=new THREE.Mesh(
+  new THREE.PlaneGeometry(10,500),
+  new THREE.MeshStandardMaterial({color:0x1e293b,metalness:0.2,roughness:0.6})
+);
+road.rotation.x=-Math.PI/2;road.position.z=-200;scene.add(road);
+
+// Неоновые разделители
+function createDivider(x){
+  const line=new THREE.Mesh(
+    new THREE.PlaneGeometry(0.1,500),
+    new THREE.MeshBasicMaterial({color:0x66ccff,transparent:true,opacity:0.7})
+  );
+  line.rotation.x=-Math.PI/2;line.position.set(x,0.01,-200);
+  scene.add(line);
+}
+createDivider(-3);createDivider(3);
+
+// Звёзды
+let stars=[];
+for(let i=0;i<80;i++){
+  const star=new THREE.Mesh(new THREE.SphereGeometry(0.05,6,6),new THREE.MeshBasicMaterial({color:0xffffff}));
+  star.position.set((Math.random()-0.5)*40,Math.random()*15+5,-Math.random()*200);
+  scene.add(star);stars.push(star);
+}
+
+// Игрок
+const playerGroup=new THREE.Group();
+let glowEnabled=true;
+let playerColor=localStorage.getItem("playerColor")||"#4aa3ff";
+function makePlayer(color){
+  playerGroup.clear();
+  const col=new THREE.Color(color);
+  const body=new THREE.Mesh(
+    new THREE.BoxGeometry(1.4,1.4,1.4),
+    new THREE.MeshStandardMaterial({
+      color:col,
+      emissive: glowEnabled?col:0x000000,
+      emissiveIntensity: glowEnabled?0.8:0,
+      metalness:0.3,roughness:0.4
+    })
+  );
+  body.position.y=0.7;playerGroup.add(body);
+  const halo=new THREE.Mesh(
+    new THREE.BoxGeometry(1.8,1.8,1.8),
+    new THREE.MeshBasicMaterial({color:col,transparent:true,opacity:glowEnabled?0.1:0})
+  );halo.position.y=0.7;playerGroup.add(halo);
+}
+makePlayer(playerColor);
+playerGroup.position.set(0,0,6);scene.add(playerGroup);
+
+// Переменные
+let currentLane=1,targetLane=1;let running=false;let score=0;
+let obstacles=[],coins=[];
+const lanes=[-3,0,3];
+
+// управление
+function moveLeft(){targetLane=Math.max(0,targetLane-1);}
+function moveRight(){targetLane=Math.min(2,targetLane+1);}
+window.addEventListener('keydown',e=>{if(!running)return;if(e.key==='a'||e.key==='ArrowLeft')moveLeft();if(e.key==='d'||e.key==='ArrowRight')moveRight();});
+document.getElementById('touchLeft').addEventListener('click',()=>{if(running)moveLeft();});
+document.getElementById('touchRight').addEventListener('click',()=>{if(running)moveRight();});
+
+// препятствия и монетки
+function createObstacle(x,z){const ob=new THREE.Mesh(new THREE.BoxGeometry(1.2,1.5,1.2),new THREE.MeshStandardMaterial({color:0xcc5566}));ob.position.set(x,0.75,z);ob.userData.type='obstacle';scene.add(ob);obstacles.push(ob);}
+function createCoin(x,z){
+  const coin=new THREE.Mesh(new THREE.CylinderGeometry(0.6,0.6,0.2,32),new THREE.MeshStandardMaterial({color:0xffd54f,metalness:0.9,roughness:0.2,emissive:0xffc107,emissiveIntensity:glowEnabled?0.7:0}));
+  coin.position.set(x,0.8,z);coin.userData.type='coin';scene.add(coin);coins.push(coin);
+}
+function spawnWave(){const free=Math.floor(Math.random()*3);for(let i=0;i<3;i++){if(i!==free&&Math.random()<0.8)createObstacle(lanes[i],-60);}if(Math.random()<0.6)createCoin(lanes[free],-65);}
+
+let lastSpawn=0;const clock=new THREE.Clock();
+
+function checkCollision(obj){const dx=Math.abs(obj.position.x-playerGroup.position.x);const dz=Math.abs(obj.position.z-playerGroup.position.z);if(obj.userData.type==='obstacle')return dx<1&&dz<1.5;if(obj.userData.type==='coin')return dx<1&&dz<1.2;return false;}
+
+let cameraFollow=true;
+function loop(){requestAnimationFrame(loop);if(!running){renderer.render(scene,camera);return;}const dt=clock.getDelta();const now=performance.now();
+if(now-lastSpawn>1300){spawnWave();lastSpawn=now;}
+playerGroup.position.x=THREE.MathUtils.lerp(playerGroup.position.x,lanes[targetLane],0.15);
+for(let i=obstacles.length-1;i>=0;i--){const ob=obstacles[i];ob.position.z+=0.2*60*dt;if(ob.position.z>20){scene.remove(ob);obstacles.splice(i,1);}else if(checkCollision(ob)){running=false;document.getElementById('menu').style.display='flex';document.getElementById('startBtn').style.display='inline-block';}};
+for(let i=coins.length-1;i>=0;i--){const c=coins[i];c.position.z+=0.2*60*dt;c.rotation.y+=0.15;if(c.position.z>20){scene.remove(c);coins.splice(i,1);}else if(checkCollision(c)){score++;localStorage.setItem("coins",parseInt(localStorage.getItem("coins")||0)+1);document.getElementById('score').innerText=score;scene.remove(c);coins.splice(i,1);}};
+// камера
+if(cameraFollow){let camTarget=new THREE.Vector3(playerGroup.position.x,6.5,14);camera.position.lerp(camTarget,0.05);camera.lookAt(playerGroup.position.x,1.2,0);}else{camera.position.set(0,10,20);camera.lookAt(0,0,0);}
+// звёзды
+stars.forEach(s=>{s.material.opacity=0.7+Math.sin(Date.now()*0.002+ s.position.x)*0.3;});
+renderer.render(scene,camera);}
+loop();
+
+// меню
+document.getElementById('pcBtn').onclick=()=>{document.getElementById('startBtn').style.display='inline-block';};
+document.getElementById('phoneBtn').onclick=()=>{document.getElementById('touchControls').style.display='flex';document.getElementById('startBtn').style.display='inline-block';};
+document.getElementById('startBtn').onclick=()=>{document.getElementById('menu').style.display='none';score=0;document.getElementById('score').innerText='0';obstacles.forEach(o=>scene.remove(o));coins.forEach(c=>scene.remove(c));obstacles=[];coins=[];playerGroup.position.x=0;currentLane=1;targetLane=1;running=true;clock.start();lastSpawn=performance.now();};
+
+// tabs
+function showTab(id){document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));document.getElementById(id).classList.add('active');}
+document.getElementById("tabGame").onclick=()=>showTab("gameTab");
+document.getElementById("tabSettings").onclick=()=>showTab("settingsTab");
+document.getElementById("tabShop").onclick=()=>showTab("shopTab");
+
+// settings
+document.getElementById("cameraFollow").addEventListener("change",e=>{cameraFollow=e.target.checked;});
+document.getElementById("glowToggle").addEventListener("change",e=>{glowEnabled=e.target.checked;makePlayer(playerColor);});
+
+// shop
+document.querySelectorAll(".shop-item").forEach(item=>{
+  item.onclick=()=>{
+    const color=item.dataset.color;
+    const cost=parseInt(item.dataset.cost);
+    let coins=parseInt(localStorage.getItem("coins")||0);
+    if(cost<=coins){if(cost>0)localStorage.setItem("coins",coins-cost);playerColor=color;localStorage.setItem("playerColor",color);makePlayer(color);alert("Цвет выбран!");}else if(cost===0){playerColor=color;localStorage.setItem("playerColor",color);makePlayer(color);alert("Цвет выбран!");}else{alert("Не хватает монет!");}
+  };
+});
+</script>
+</body>
+</html>
